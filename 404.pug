@@ -1,0 +1,13 @@
+extends /templates/layouts/base.pug
+
+block vars
+  - var title = 'Page not found | Pechkin'
+  - var description = 'This page does not exist on pechkin.f4php.org.'
+
+block main
+  main.wrap.not-found#main
+    h1 Page not found
+    p This address does not match a page on pechkin.f4php.org.
+    .actions
+      a.button.button-primary(href="/") Overview
+      a.button(href="/#recipes") See recipes

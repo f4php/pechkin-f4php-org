@@ -1,0 +1,126 @@
+extends /templates/layouts/recipe.pug
+
+block vars
+  -
+    var sections = [
+      {"id": "basic", "level": "Basic", "title": "Mount a bot on a POST route"},
+      {"id": "advanced", "level": "Advanced", "title": "Check the secret token and log failures"},
+      {"id": "sophisticated", "level": "Sophisticated", "title": "Run two bots in one app"},
+    ]
+
+block prerequisites
+  | Use PHP 8.5 and <code>composer require f4php/pechkin</code> in an F4 app. The bot’s settings are constants of <code>F4\Config</code>, such as <code>BOT_TOKEN</code>. Telegram sends updates to an https URL only.
+
+block content
+  +section("basic")
+    p A bot is a list of handlers. It doesn’t listen on a port of its own: it plugs into an F4 route as <code>before()</code> middleware. Register the route in a module, and list the module in <code>Config::MODULES</code>.
+    +code("src/App/BotModule.php · PHP")
+      :esc
+        namespace App;
+
+        use F4\Config;
+        use F4\ModuleInterface;
+        use F4\Core\{
+            CoreApiInterface,
+            Route,
+        };
+        use F4\Pechkin\{
+            Bot,
+            Context,
+            On,
+        };
+
+        class BotModule implements ModuleInterface
+        {
+            public function __construct(CoreApiInterface &$f4)
+            {
+                $bot = new Bot(token: Config::BOT_TOKEN)
+                    ->register(
+                        On::command('/start', function (Context $context): void {
+                            $context->message()->reply('Hello!');
+                        }),
+                    );
+
+                $f4->addRoute(
+                    Route::post('/bot.json', static fn () => true)
+                        ->setSessionHandler($bot->getSessionHandler())
+                        ->before($bot->interceptWebhook(...)),
+                );
+            }
+        }
+    ul
+      li <code>interceptWebhook()</code> reads the update from the request body, runs the first handler that matches, and returns an empty <code>204</code> response.
+      li <code>setSessionHandler()</code> gives the route the bot’s own session instead of the app’s. Telegram sends no cookies, so Pechkin keys it by user or chat. Without it, <code>interceptWebhook()</code> throws a <code>LogicException</code> that says so.
+      li Because the middleware returns a response, F4 ends the route there. The route’s own handler never runs, so any callable will do.
+      li An update that no handler matches is answered with <code>204</code> too. Telegram doesn’t send it again.
+  +section("advanced")
+    p Anyone who knows the URL can post fake updates to it. Give the bot a secret: <code>registerWebhook()</code> sends it to Telegram, and Telegram sends it back with every update in the <code>X-Telegram-Bot-Api-Secret-Token</code> header. Take the route’s path from the same URL you register, so the two can’t drift apart.
+    +code("Secret token · PHP")
+      :esc
+        use Throwable;
+        use Uri\Rfc3986\Uri;
+
+        $bot = new Bot(
+            token: Config::BOT_TOKEN,
+            secretToken: Config::BOT_WEBHOOK_SECRET,
+        );
+
+        $f4->addRoute(
+            // 'https://example.org/bot.json' → '/bot.json'
+            Route::post(new Uri(Config::BOT_WEBHOOK_URL)->getPath(), static fn () => true)
+                ->setSessionHandler($bot->getSessionHandler())
+                ->before($bot->interceptWebhook(...))
+                ->on(Throwable::class, function (Throwable $e): void {
+                    error_log(sprintf('Webhook error (%s:%d): %s', $e->getFile(), $e->getLine(), $e->getMessage()));
+                }),
+        );
+    ul
+      li A request without the right header gets an <code>HttpException</code> with code <code>403</code>, before any handler runs.
+      li The route’s <code>on()</code> sees only what fails before dispatch: a wrong secret, or an update with no chat or user to key a session on. Errors inside handlers go to the bot’s own <code>onException()</code>, as <a href="../handle-errors/">Handle errors at the right level</a> shows.
+      li <code>Uri\Rfc3986\Uri</code> is PHP 8.5’s built-in URI parser.
+  +section("sophisticated")
+    p One token has one webhook. A second bot, with another name and purpose, needs its own token, URL and module. They can share an app, a database and services.
+    +code("config/local.php · excerpt")
+      :esc
+        public const array MODULES = [
+            \App\HelperBotModule::class,
+            \App\AssistantBotModule::class,
+        ];
+
+        public const string HELPER_BOT_NAME = 'my_helper_bot'; // without "@"
+        public const string HELPER_BOT_TOKEN = '…';
+        public const ?string HELPER_BOT_WEBHOOK_SECRET = '…';
+        public const string HELPER_BOT_WEBHOOK_URL = 'https://example.org/bot.json';
+
+        public const string ASSISTANT_BOT_NAME = 'my_assistant_bot';
+        public const string ASSISTANT_BOT_TOKEN = '…';
+        public const ?string ASSISTANT_BOT_WEBHOOK_SECRET = '…';
+        public const string ASSISTANT_BOT_WEBHOOK_URL = 'https://example.org/bot-assistant.json';
+    p Each update runs in the bot’s own session, which F4 opens for the route and Pechkin keys by the user in a private chat, and by the chat in a group: <code>user-42</code> or <code>chat--100123</code>. Each module mounts its own bot’s handler on its own route. Two bots that store data in <code>$_SESSION</code> in the same store would still read each other’s data for the same user. Give one of them a prefix by overriding the key.
+    +code("src/App/AssistantBot.php · PHP")
+      :esc
+        namespace App;
+
+        use F4\Pechkin\Bot;
+        use F4\Pechkin\DataType\Update;
+
+        class AssistantBot extends Bot
+        {
+            protected function resolveSessionKey(Update $update): ?string
+            {
+                $key = parent::resolveSessionKey($update);
+                return $key !== null ? "assistant-{$key}" : null;
+            }
+        }
+    ul
+      li Construct <code>AssistantBot</code> exactly like <code>Bot</code>. To key sessions some other way, pass a closure as <code>sessionKeyResolver</code>: it receives the <code>Update</code> and returns a key, or <code>null</code>.
+      li Pass a <code>SessionHandlerInterface</code> as <code>sessionHandler</code> to store a bot’s sessions somewhere else, as <a href="../sessions/">Keep a conversation in a session</a> shows. How long sessions last is up to the store.
+      li A bot that keeps its state in database rows, as the <a href="../inline-buttons/">inline buttons</a> recipe does, never reads the session, and needs none of this.
+
+block references
+  li
+    a(href="https://github.com/f4php/pechkin") Pechkin on GitHub
+  li
+    a(href="https://core.telegram.org/bots/api#setwebhook") Telegram Bot API: setWebhook
+  li
+    a(href="../manage-webhook/") Register, inspect and delete the webhook

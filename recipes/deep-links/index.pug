@@ -1,0 +1,117 @@
+extends /templates/layouts/recipe.pug
+
+block vars
+  -
+    var sections = [
+      {"id": "basic", "level": "Basic", "title": "Offer a deep-link button in the group"},
+      {"id": "advanced", "level": "Advanced", "title": "Read the /start payload"},
+      {"id": "sophisticated", "level": "Sophisticated", "title": "Decide who may continue"},
+    ]
+
+block prerequisites
+  | Use PHP 8.5 and <code>composer require f4php/pechkin</code> in an F4 app, with private messages routed as in <a href="../group-and-private/">Tell group and private messages apart</a>. A request is a database row with the group message it came from: <code>chatID</code>, <code>messageID</code>, <code>messageThreadID</code> and <code>authorID</code>.
+
+block content
+  +section("basic")
+    p Some answers belong in a private chat: they are personal, long, or need buttons only the asker should press. A bot can’t open a private chat itself, though: the user has to start it. A deep link, <code>t.me/&lt;bot&gt;?start=&lt;payload&gt;</code>, opens the chat with the bot and sends <code>/start</code> with the payload. Put it on a button under a reply to the question.
+    +code("Group offer · PHP")
+      :esc
+        use F4\Pechkin\DataType\{
+            InlineKeyboardButton,
+            InlineKeyboardMarkup,
+            ReplyParameters,
+        };
+
+        $message = $client->sendMessage(
+            chat_id: $request['chatID'],
+            text: 'This was answered before. Press the button to get the answer in a private chat.',
+            message_thread_id: $request['messageThreadID'],
+            reply_parameters: new ReplyParameters(message_id: $request['messageID']),
+            reply_markup: new InlineKeyboardMarkup([[
+                new InlineKeyboardButton(text: 'Get the answer', url: $this->deepLink($request['requestUUID'])),
+            ]]),
+        );
+        $this->requests->update($request['requestUUID'], [
+            'groupReplyMessageID' => $message->message_id,
+        ]);
+
+        public function deepLink(string $requestUUID): string
+        {
+            // https://t.me/my_helper_bot?start=r3f2a…: a UUID without dashes, behind a prefix
+            return sprintf('https://t.me/%s?start=r%s', Config::BOT_NAME, str_replace('-', '', $requestUUID));
+        }
+    ul
+      li <code>InlineKeyboardMarkup</code> takes rows of buttons: an array of arrays. A button with a <code>url</code> just opens it, and the bot hears nothing until the user presses Start.
+      li A payload is up to 64 characters of <code>A–Z</code>, <code>a–z</code>, <code>0–9</code>, <code>_</code> and <code>-</code>. The prefix leaves room for other kinds of links later.
+      li <code>sendMessage()</code> returns the sent <code>Message</code>. Keep its <code>message_id</code> to edit or delete the offer later.
+  +section("advanced")
+    p The private chat receives <code>/start r3f2a…</code> as a message. A plain <code>/start</code>, without a payload, is a user who found the bot some other way. Take the payload apart, and accept only the shape you created.
+    +code("Payload · PHP")
+      :esc
+        use Composer\Pcre\Preg;
+
+        protected function handlePrivateMessage(Context $context, Message $message): void
+        {
+            $text = mb_trim($message->text ?? '');
+            if ($text === '/start' || str_starts_with($text, '/start ')) {
+                $payload = mb_trim(mb_substr($text, mb_strlen('/start')));
+                $this->start($message->from->id, $payload !== '' ? $payload : null);
+                return;
+            }
+            $context->message()->reply('I can’t chat. Press /start to check whether there is an answer for you.');
+        }
+
+        protected function parseDeepLinkPayload(?string $payload): ?string
+        {
+            if ($payload === null || !Preg::isMatch('/^r([0-9a-f]{32})$/', $payload, $matches)) {
+                return null;
+            }
+            // 32 hex digits back into 8-4-4-4-12
+            return vsprintf('%s-%s-%s-%s-%s', sscanf($matches[1], '%8s%4s%4s%4s%12s'));
+        }
+    ul
+      li The payload arrives as text, so anyone can type <code>/start</code> with any payload. Treat it as input: an unknown shape is the same as no payload.
+      li <code>On::command('/start', …)</code> matches both forms too. The payload stays in the message text, after the command.
+      li <code>Composer\Pcre\Preg</code> throws on a broken pattern instead of returning <code>false</code>. It comes with the F4 framework, which Pechkin requires.
+  +section("sophisticated")
+    p A deep link can be shared: anyone in the group can press the button. Only the author of the question should get the answer. Without a payload, look for the user’s latest open request. Then remember that the private chat is open, so the next answer can go there directly.
+    +code("Who opened it · PHP")
+      :esc
+        public function start(string $userID, ?string $payload): void
+        {
+            $requestUUID = $this->parseDeepLinkPayload($payload);
+            $request = match ($requestUUID) {
+                null => $this->requests->findLatestInProgressForAuthor($userID),
+                default => $this->requests->findByUUID($requestUUID),
+            };
+            if ($request === null) {
+                $this->client->sendMessage(chat_id: $userID, text: self::TEXT_WELCOME);
+                return;
+            }
+            if ($request['authorID'] !== $userID) {
+                $this->client->sendMessage(chat_id: $userID, text: 'This answer was prepared for the author of the question.');
+                return;
+            }
+            if (!$request['privateChatStarted']) {
+                $request = $this->requests->update($request['requestUUID'], ['privateChatStarted' => true]);
+            }
+
+            match (RequestStatus::from($request['status'])) {
+                RequestStatus::Offered => $this->deliverPending($request),
+                RequestStatus::Delivered => $this->sendAgain($request),     // the button, pressed again
+                RequestStatus::Completed => $this->client->sendMessage(chat_id: $userID, text: self::TEXT_COMPLETED),
+                default => $this->client->sendMessage(chat_id: $userID, text: self::TEXT_STILL_LOOKING),
+            };
+        }
+    ul
+      li In a private chat, the chat ID is the user’s ID, so <code>chat_id: $userID</code> reaches them. Both are strings in Pechkin, and compare with <code>!==</code>.
+      li Once <code>privateChatStarted</code> is set, code outside the webhook can message the user directly, as <a href="../send-from-anywhere/">Send messages outside a webhook</a> shows.
+      li Every branch answers something. A user who pressed a button and got silence presses it again.
+
+block references
+  li
+    a(href="https://core.telegram.org/bots/features#deep-linking") Telegram: deep linking
+  li
+    a(href="https://core.telegram.org/bots/api#inlinekeyboardbutton") Telegram Bot API: InlineKeyboardButton
+  li
+    a(href="https://core.telegram.org/bots/api#replyparameters") Telegram Bot API: ReplyParameters

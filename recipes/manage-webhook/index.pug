@@ -1,0 +1,133 @@
+extends /templates/layouts/recipe.pug
+
+block vars
+  -
+    var sections = [
+      {"id": "basic", "level": "Basic", "title": "Register the webhook from a script"},
+      {"id": "advanced", "level": "Advanced", "title": "Read back the webhook, or delete it"},
+      {"id": "sophisticated", "level": "Sophisticated", "title": "One command for every bot and environment"},
+    ]
+
+block prerequisites
+  | Use PHP 8.5 and <code>composer require f4php/pechkin</code> in an F4 app, with the bot mounted on a route as in <a href="../webhook-route/">Receive updates on a webhook route</a>. Webhook settings are kept by Telegram, per token: register them once per environment, not on every request.
+
+block content
+  +section("basic")
+    p A script loads the same environment config as the app, builds the bot with the same token and secret, and registers the URL the route listens on.
+    +code("scripts/set-webhook.php · PHP")
+      :esc
+        #!/usr/bin/env php
+        <?php
+
+        declare(strict_types=1);
+
+        require_once __DIR__ . '/../vendor/autoload.php';
+
+        use F4\{
+            Config,
+            Loader,
+        };
+        use F4\Pechkin\Bot;
+
+        Loader::setPath(path: __DIR__ . '/../');
+        Loader::loadEnvironmentConfig(environments: [$argv[1] ?? 'local']);
+
+        $bot = new Bot(
+            token: Config::BOT_TOKEN,
+            secretToken: Config::BOT_WEBHOOK_SECRET,
+        );
+
+        $bot->registerWebhook(url: Config::BOT_WEBHOOK_URL);
+        echo "Webhook set.\n";
+    +code("Terminal")
+      :esc
+        php scripts/set-webhook.php production
+    ul
+      li <code>registerWebhook()</code> sends the bot’s <code>secretToken</code> along, so the route accepts exactly what Telegram sends.
+      li When Telegram refuses, for example because the URL isn’t https, the call throws a <code>ClientException</code> with Telegram’s description as its message.
+  +section("advanced")
+    p <code>getWebhookConfig()</code> returns what Telegram has: the URL, how many updates wait to be delivered, and the last delivery error. It is the first thing to check when the bot goes quiet.
+    +code("Inspect and delete · PHP")
+      :esc
+        echo json_encode(
+            $bot->getWebhookConfig(),
+            JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE,
+        );
+        // {
+        //     "url": "https://example.org/bot.json",
+        //     "has_custom_certificate": false,
+        //     "pending_update_count": 3,
+        //     "ip_address": "203.0.113.7",
+        //     "last_error_date": 1765101600,
+        //     "last_error_message": "Wrong response from the webhook: 500 Internal Server Error",
+        //     ...
+        // }
+
+        // Stop deliveries, for example before switching to another URL
+        $bot->deleteWebhook();
+    ul
+      li Every field of <code>WebhookInfo</code> is in the array, with <code>null</code> for those Telegram left out.
+      li Updates that arrive while there is no webhook wait at Telegram, for up to 24 hours. Pass <code>dropPendingUpdates: true</code> to <code>registerWebhook()</code> to discard them instead of receiving them all at once.
+      li <code>Bot::deleteWebhook()</code> takes no arguments. To drop pending updates while deleting, call the client: <code>new Client(Config::BOT_TOKEN)->deleteWebhook(drop_pending_updates: true)</code>.
+  +section("sophisticated")
+    p An app with several bots and environments needs one command, not one script for each. This one is built on Symfony Console, with the environment as an argument and the bot as an option.
+    +code("scripts/telegram-bot-webhook.php · excerpt")
+      :esc
+        (new SingleCommandApplication())
+            ->setDescription('Manage a Telegram bot webhook (set / delete / info)')
+            ->addArgument('environment', InputArgument::OPTIONAL, 'Environment name from composer.json', 'local')
+            ->addOption('bot', null, InputOption::VALUE_REQUIRED, '"helper" or "assistant"', 'helper')
+            ->addOption('set', null, InputOption::VALUE_NONE, 'Register the webhook')
+            ->addOption('delete', null, InputOption::VALUE_NONE, 'Delete the webhook')
+            ->addOption('drop-pending', null, InputOption::VALUE_NONE, 'Drop pending updates when setting')
+            ->addOption('certificate', null, InputOption::VALUE_NONE, 'Upload a self-signed certificate')
+            ->setCode(function (InputInterface $input, OutputInterface $output): int {
+                Loader::setPath(path: __DIR__ . '/../');
+                Loader::loadEnvironmentConfig(environments: [$input->getArgument('environment')]);
+
+                [$token, $secret, $url] = match ($input->getOption('bot')) {
+                    'helper' => [Config::HELPER_BOT_TOKEN, Config::HELPER_BOT_WEBHOOK_SECRET, Config::HELPER_BOT_WEBHOOK_URL],
+                    'assistant' => [Config::ASSISTANT_BOT_TOKEN, Config::ASSISTANT_BOT_WEBHOOK_SECRET, Config::ASSISTANT_BOT_WEBHOOK_URL],
+                    default => [null, null, null],
+                };
+                if (!$token) {
+                    $output->writeln('<error>Unknown or unconfigured bot.</error>');
+                    return SingleCommandApplication::FAILURE;
+                }
+                $bot = new Bot(token: $token, secretToken: $secret);
+
+                if ($input->getOption('set')) {
+                    $bot->registerWebhook(
+                        url: $url,
+                        certificatePath: $input->getOption('certificate') ? Config::BOT_WEBHOOK_CERTIFICATE_PATH : null,
+                        allowedUpdates: [],
+                        dropPendingUpdates: (bool) $input->getOption('drop-pending'),
+                    );
+                    $output->writeln('<info>Webhook set.</info>');
+                    return SingleCommandApplication::SUCCESS;
+                }
+                if ($input->getOption('delete')) {
+                    $bot->deleteWebhook();
+                    $output->writeln('<info>Webhook deleted.</info>');
+                    return SingleCommandApplication::SUCCESS;
+                }
+                $output->writeln(json_encode($bot->getWebhookConfig(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+                return SingleCommandApplication::SUCCESS;
+            })
+            ->run();
+    +code("Terminal")
+      :esc
+        php scripts/telegram-bot-webhook.php production --bot=assistant --set --drop-pending
+        php scripts/telegram-bot-webhook.php production --bot=assistant
+    ul
+      li <code>allowedUpdates: []</code> resets the list of update types to Telegram’s default: all but <code>chat_member</code>, <code>message_reaction</code> and <code>message_reaction_count</code>. Leaving it <code>null</code> keeps whatever was registered before.
+      li Upload a certificate only for a self-signed endpoint. When the server presents a publicly trusted certificate, a custom one makes Telegram fail with “certificate verify failed”.
+      li <code>registerWebhook()</code> reads the certificate file itself, and sends it as a multipart upload.
+
+block references
+  li
+    a(href="https://core.telegram.org/bots/api#setwebhook") Telegram Bot API: setWebhook
+  li
+    a(href="https://core.telegram.org/bots/api#getwebhookinfo") Telegram Bot API: getWebhookInfo
+  li
+    a(href="https://core.telegram.org/bots/webhooks") Telegram: Marvin’s Marvellous Guide to All Things Webhook

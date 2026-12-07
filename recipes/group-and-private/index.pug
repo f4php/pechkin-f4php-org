@@ -1,0 +1,127 @@
+extends /templates/layouts/recipe.pug
+
+block vars
+  -
+    var sections = [
+      {"id": "basic", "level": "Basic", "title": "Route every message by chat type"},
+      {"id": "advanced", "level": "Advanced", "title": "Find the message a reply points to"},
+      {"id": "sophisticated", "level": "Sophisticated", "title": "Check the mention and its target yourself"},
+    ]
+
+block prerequisites
+  | Use PHP 8.5 and <code>composer require f4php/pechkin</code> in an F4 app, with the bot mounted on a route as in <a href="../webhook-route/">Receive updates on a webhook route</a>. To see every message in a group, turn the bot’s privacy mode off: send <code>/setprivacy</code> to @BotFather and choose Disable.
+
+block content
+  +section("basic")
+    p The same bot often does different things in a group and in a private chat. One handler for every new message, with a <code>match</code> on the chat type, keeps the split in one place.
+    +code("Chat type · PHP")
+      :esc
+        $bot->register(
+            On::message(When::any(), function (Context $context): void {
+                $message = $context->update->message;
+                // Ignore bots, and messages without a sender
+                if ($message->from === null || $message->from->is_bot) {
+                    return;
+                }
+                match ($message->chat->type) {
+                    'private' => $this->handlePrivateMessage($context, $message),
+                    'group', 'supergroup' => $this->handleGroupMessage($message),
+                    default => null,
+                };
+            }),
+        );
+    ul
+      li <code>On::message()</code> matches new messages only. Edits arrive as <code>edited_message</code>, and channel posts as <code>channel_post</code>, each with an <code>On</code> method of its own.
+      li <code>When::any()</code> matches messages without text too, such as stickers and photos without a caption.
+      li Handlers with the same priority are tried in the order you register them, and the first match wins. Put more specific handlers, such as <code>On::command('/help')</code>, before a catch-all like this one.
+  +section("advanced")
+    p A reply carries the message it replies to as <code>reply_to_message</code>. Count replies to know which questions a group has already answered. In forum topics, though, every message replies to the topic’s first message, and that isn’t a real reply.
+    +code("Replies · PHP")
+      :esc
+        protected function handleGroupMessage(Message $message): void
+        {
+            $target = $message->reply_to_message;
+            // In a forum topic every message "replies" to the message that opened the topic
+            if ($target !== null && $message->is_topic_message && $target->message_id === $message->message_thread_id) {
+                $target = null;
+            }
+            if ($target !== null) {
+                $this->requests->registerReply(
+                    chatID: $message->chat->id,
+                    messageID: $target->message_id,
+                    authorID: $message->from->id,
+                );
+            }
+        }
+    ul
+      li A quote is a reply too: the quoted fragment comes in <code>quote</code>, next to the same <code>reply_to_message</code>.
+      li A reply to a message from another chat comes as <code>external_reply</code>, not <code>reply_to_message</code>, so it isn’t counted here.
+      li Messages in a topic carry its ID in <code>message_thread_id</code>. Pass it to <code>sendMessage()</code> with your answer to post in the same topic, as <a href="../deep-links/">Move a conversation to a private chat</a> does.
+  +section("sophisticated")
+    p With every message passing through one handler, check for the bot’s mention inside it. With an <code>On::mention()</code> handler next to it, only one of the two would run for a message that mentions the bot, and the reply counting would miss it or the mention would never be seen. Read the entity as Telegram counts it, with <code>offset</code> and <code>length</code> in UTF-16 code units, where an emoji takes two, and compare the username in any case. Then turn the replied-to message into a request, if it has a real author to get back to.
+    +code("Mention and target · PHP")
+      :esc
+        protected function handleGroupMessage(Message $message): void
+        {
+            $target = $this->replyTarget($message);
+            if (!$this->mentionsBot($message)) {
+                if ($target !== null) {
+                    $this->requests->registerReply($message->chat->id, $target->message_id, $message->from->id);
+                }
+                return;
+            }
+
+            // Bots, channels, anonymous admins and automatic forwards have no author to message later
+            if ($target === null
+                || $target->from === null
+                || $target->from->is_bot
+                || $target->sender_chat !== null
+                || $target->via_bot !== null
+                || $target->is_automatic_forward
+            ) {
+                return;
+            }
+            $text = mb_trim($target->text ?? $target->caption ?? '');
+            if ($text === '') {
+                return;
+            }
+
+            $this->requests->createOnce([
+                'chatID' => $message->chat->id,
+                'messageID' => $target->message_id,
+                // The reply is in the same topic as its target
+                'messageThreadID' => $message->is_topic_message ? $message->message_thread_id : null,
+                'authorID' => $target->from->id,
+                'text' => $text,
+                'raw' => json_encode($target->toArray(compact: true), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+                'postedTime' => new Fragment('to_timestamp({#})', [$target->date]),
+            ]);
+        }
+
+        /** Usernames are case-insensitive; entity offsets and lengths are in UTF-16 code units. */
+        protected function mentionsBot(Message $message): bool
+        {
+            $botMention = When::equalsIgnoringCase('@' . Config::BOT_NAME);
+            $text = mb_convert_encoding($message->text ?? $message->caption ?? '', 'UTF-16LE', 'UTF-8');
+            foreach ($message->entities ?? $message->caption_entities ?? [] as $entity) {
+                if ($entity->type === 'mention'
+                    && $botMention->test(mb_convert_encoding(substr($text, $entity->offset * 2, $entity->length * 2), 'UTF-8', 'UTF-16LE'))
+                ) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    ul
+      li <code>replyTarget()</code> is the forum topic check from the Advanced level, moved into a method.
+      li A <code>When</code> works outside handlers too: <code>test()</code> applies it to any string, here with the same comparison <code>On::mention()</code> would use.
+      li <code>toArray(compact: true)</code> turns any Pechkin data type back into the Bot API’s array, without the <code>null</code> fields. Stored as JSON, it keeps the whole message for later, and <code>Message::fromArray()</code> restores it.
+      li <code>date</code> is a Unix timestamp. <code>Fragment</code> comes from <a href="https://db.f4php.org/">f4php/db</a>, which writes it into the SQL with the value bound as a parameter.
+
+block references
+  li
+    a(href="https://core.telegram.org/bots/features#privacy-mode") Telegram: privacy mode
+  li
+    a(href="https://core.telegram.org/bots/api#message") Telegram Bot API: Message
+  li
+    a(href="https://core.telegram.org/bots/api#messageentity") Telegram Bot API: MessageEntity

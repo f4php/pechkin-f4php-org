@@ -1,0 +1,217 @@
+extends /templates/layouts/recipe.pug
+
+block vars
+  -
+    var sections = [
+      {"id": "basic", "level": "Basic", "title": "Run a dialog in the bot’s session"},
+      {"id": "advanced", "level": "Advanced", "title": "Give each group member a session"},
+      {"id": "sophisticated", "level": "Sophisticated", "title": "Store sessions in PostgreSQL"},
+    ]
+
+block prerequisites
+  | Use PHP 8.5.13, F4 0.3.2 and <code>composer require f4php/pechkin</code>, with the bot mounted on a route as in <a href="../webhook-route/">Receive updates on a webhook route</a>. <code>$this->feedback</code> is a service of your app that saves a message.
+
+block content
+  +section("basic")
+    p Each update runs in the bot’s own session: the user’s in a private chat, the chat’s in a group. A flow keeps its state there, so a dialog can span several messages. Mount the bot’s session handler on its route, and use <code>$_SESSION</code> or a flow as in any PHP session.
+    +code("Feedback dialog · PHP")
+      :esc
+        use F4\Pechkin\{
+            Context,
+            Flow,
+            On,
+            When,
+        };
+
+        $bot->register(
+            On::command('/feedback', function (Context $context): void {
+                Flow::setState('feedback');
+                $context->message()->reply('What would you like to tell us? Send /cancel to stop.');
+            }),
+            Flow::whenInState('feedback')->register(
+                On::command('/cancel', function (Context $context): void {
+                    Flow::resetState();
+                    $context->message()->reply('Cancelled.');
+                }),
+                On::message(When::any(), function (Context $context): void {
+                    $text = $context->message()->text();
+                    if ($text === null) {
+                        $context->message()->reply('Please send your feedback as text.');
+                        return;
+                    }
+                    $this->feedback->save($context->user()->id(), $text);
+                    Flow::resetState();
+                    $context->message()->reply('Thanks, we got it.');
+                }),
+            ),
+        );
+
+        $f4->addRoute(
+            Route::post('/bot.json', static fn () => true)
+                ->setSessionHandler($bot->getSessionHandler())
+                ->before($bot->interceptWebhook(...)),
+        );
+    ul
+      li While the state is set, the flow takes every update of that session before the bot’s other handlers. Inside it, handlers are tried in the order you register them, so <code>/cancel</code> comes before the catch-all.
+      li <code>Flow::setState()</code> stores the state in <code>$_SESSION</code>, and F4 saves the session when the route ends, also when a handler throws.
+      li The route runs in the bot’s session, not the app’s: handlers don’t see what your web pages store, and the other way round. An app that only serves bots can set <code>Config::SESSION_ENABLED</code> to <code>false</code>, and webhook deliveries then open no app session at all.
+  +section("advanced")
+    p In a group, all members share the chat’s session. Once anyone sends <code>/feedback</code>, the next message from anyone in the chat is taken as the feedback. Key group sessions by chat and user instead.
+    +code("src/App/FeedbackBot.php · PHP")
+      :esc
+        namespace App;
+
+        use F4\Pechkin\Bot;
+        use F4\Pechkin\DataType\Update;
+
+        class FeedbackBot extends Bot
+        {
+            protected function resolveSessionKey(Update $update): ?string
+            {
+                $key = parent::resolveSessionKey($update);
+                $userId = $update->message?->from?->id ?? $update->callback_query?->from?->id;
+                // 'chat--100123' → 'chat--100123-user-42'; private chats keep 'user-42'
+                return $key !== null && $userId !== null && str_starts_with($key, 'chat-')
+                    ? "{$key}-user-{$userId}"
+                    : $key;
+            }
+        }
+    ul
+      li Construct <code>FeedbackBot</code> exactly like <code>Bot</code>. A closure passed as <code>sessionKeyResolver</code> does the same without a subclass.
+      li A key becomes the session ID, so it may contain only letters, digits, commas and hyphens.
+      li Keep a shared key where members should share state, such as a game the whole chat plays.
+      li Sessions in PHP’s own store last as long as <code>session.gc_maxlifetime</code> in php.ini, 24 minutes of inactivity by default, for the app’s sessions and the bot’s alike. To keep a dialog for days, give the bot a store of its own.
+  +section("sophisticated")
+    p A store of your own sets its own lifetime and keeps the data next to the rest of your app’s. It must also lock: Telegram can deliver two updates of one chat at once, and without a lock the later write drops the earlier one’s changes. PHP’s file store locks by itself, a custom store has to do it. Take a PostgreSQL advisory lock when the session is read, and release it when the session closes.
+    +code("src/App/PostgresSessionStore.php · PHP")
+      :esc
+        namespace App;
+
+        use F4\DB;
+        use F4\DB\Fragment;
+        use SessionHandlerInterface;
+        use SessionIdInterface;
+        use SessionUpdateTimestampHandlerInterface;
+
+        /**
+         * CREATE TABLE bot_sessions (
+         *     id text PRIMARY KEY,
+         *     data text NOT NULL,
+         *     updated_at timestamptz NOT NULL DEFAULT now()
+         * );
+         */
+        final class PostgresSessionStore implements SessionHandlerInterface, SessionIdInterface, SessionUpdateTimestampHandlerInterface
+        {
+            private ?string $lockedId = null;
+
+            public function __construct(
+                private int $lifetime = 30 * 24 * 60 * 60, // seconds of inactivity
+            ) {}
+
+            public function open(string $path, string $name): bool
+            {
+                return true;
+            }
+
+            public function read(string $id): string|false
+            {
+                // A second update of the same session waits here until the first one closes it
+                DB::select(['pg_advisory_lock(hashtextextended({#}, 0))' => $id])->commit();
+                $this->lockedId = $id;
+                return DB::select('data')
+                    ->from('bot_sessions')
+                    ->where([
+                        'id' => $id,
+                        '"updated_at" > now() - make_interval(secs => {#})' => $this->lifetime,
+                    ])
+                    ->asValue() ?? '';
+            }
+
+            public function write(string $id, string $data): bool
+            {
+                DB::insert()
+                    ->into('bot_sessions')
+                    ->values(['id' => $id, 'data' => $data, 'updated_at' => new Fragment('now()')])
+                    ->onConflict('id')
+                    ->doUpdateSet(['"data" = "excluded"."data"', '"updated_at" = now()'])
+                    ->commit();
+                return true;
+            }
+
+            public function updateTimestamp(string $id, string $data): bool
+            {
+                DB::update('bot_sessions')
+                    ->set(['"updated_at" = now()'])
+                    ->where(['id' => $id])
+                    ->commit();
+                return true;
+            }
+
+            public function close(): bool
+            {
+                if ($this->lockedId !== null) {
+                    DB::select(['pg_advisory_unlock(hashtextextended({#}, 0))' => $this->lockedId])->commit();
+                    $this->lockedId = null;
+                }
+                return true;
+            }
+
+            public function destroy(string $id): bool
+            {
+                DB::delete()
+                    ->from('bot_sessions')
+                    ->where(['id' => $id])
+                    ->commit();
+                return true;
+            }
+
+            public function gc(int $max_lifetime): int|false
+            {
+                // PHP passes php.ini's gc_maxlifetime; this store keeps its own
+                return count(
+                    DB::delete()
+                        ->from('bot_sessions')
+                        ->where(['"updated_at" < now() - make_interval(secs => {#})' => $this->lifetime])
+                        ->returning('id')
+                        ->asTable()
+                );
+            }
+
+            public function create_sid(): string
+            {
+                return bin2hex(random_bytes(16));
+            }
+
+            public function validateId(string $id): bool
+            {
+                return DB::select('id')
+                    ->from('bot_sessions')
+                    ->where(['id' => $id])
+                    ->asValue() !== null;
+            }
+        }
+    +code("Bot with its store · PHP")
+      :esc
+        $bot = new Bot(
+            token: Config::BOT_TOKEN,
+            secretToken: Config::BOT_WEBHOOK_SECRET,
+            sessionHandler: new PostgresSessionStore(),
+        );
+    ul
+      li Pass the store as <code>sessionHandler</code>. Pechkin wraps it in the bot’s session handler, and F4 registers that with PHP. Never call <code>session_set_save_handler()</code> yourself.
+      li The store uses your app’s <a href="https://db.f4php.org/">f4php/db</a> connection, configured by the <code>DB_*</code> constants of <code>F4\Config</code>. Handlers can query the database while the session is locked: an advisory lock is held by the connection, and the same connection can use it again.
+      li PHP calls <code>close()</code> after writing the session, and when a session is aborted without writing, so the lock is released either way. If the process dies in between, PostgreSQL releases the lock with the connection.
+      li PHP calls <code>gc()</code> now and then when a session starts, as <code>session.gc_probability</code> and <code>session.gc_divisor</code> set. Expired rows are also ignored by <code>read()</code>, so a late cleanup changes nothing.
+      li PHP 8.6 warns about stores without <code>create_sid()</code> and <code>validateId()</code>, and PHP 9 requires them. The bot’s keys come from verified updates, so its session handler accepts them without asking <code>validateId()</code>.
+
+block references
+  li
+    a(href="https://github.com/f4php/pechkin") Pechkin on GitHub
+  li
+    a(href="https://www.php.net/manual/en/class.sessionhandlerinterface.php") PHP: SessionHandlerInterface
+  li
+    a(href="https://db.f4php.org/") f4php/db
+  li
+    a(href="https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS") PostgreSQL: advisory locks
+  li
+    a(href="../inline-buttons/") Ask with inline buttons and handle the press

@@ -1,0 +1,141 @@
+extends /templates/layouts/recipe.pug
+
+block vars
+  -
+    var sections = [
+      {"id": "basic", "level": "Basic", "title": "Attach buttons and answer the press"},
+      {"id": "advanced", "level": "Advanced", "title": "Check the presser and close the question"},
+      {"id": "sophisticated", "level": "Sophisticated", "title": "Accept each answer once"},
+    ]
+
+block prerequisites
+  | Use PHP 8.5 and <code>composer require f4php/pechkin</code> in an F4 app, with the bot mounted on a route as in <a href="../webhook-route/">Receive updates on a webhook route</a>. The examples ask the author of a request whether an answer fits; <code>$suggestion</code> is a database row with that answer.
+
+block content
+  +section("basic")
+    p A button with <code>callback_data</code> sends that string back to the bot when pressed, as a callback query. Start the data with a prefix of your own, then register one handler for the prefix.
+    +code("Buttons · PHP")
+      :esc
+        use F4\Pechkin\DataType\{
+            InlineKeyboardButton,
+            InlineKeyboardMarkup,
+        };
+
+        // 'asst:ok:3f2a…': prefix, action, then the suggestion's UUID without dashes
+        $id = str_replace('-', '', $suggestion['suggestionUUID']);
+        $client->sendMessage(
+            chat_id: $suggestion['authorID'],
+            text: 'Does this answer fit?',
+            reply_markup: new InlineKeyboardMarkup([
+                [new InlineKeyboardButton(text: 'Yes, that’s it', callback_data: "asst:ok:{$id}")],
+                [new InlineKeyboardButton(text: 'No, show another option', callback_data: "asst:more:{$id}")],
+            ]),
+        );
+
+        $bot->register(
+            On::callbackQuery(When::startsWith('asst:'), function (Context $context): void {
+                $callback = $context->callback();
+                // … act on $callback->data()
+                $callback->answer();
+            }),
+        );
+    ul
+      li Each inner array is a row. One button per row gives long labels the full width of the chat.
+      li <code>callback_data</code> holds up to 64 bytes. Put an ID in it, not the data itself.
+      li Answer every callback query, even with nothing to say. Until then, the user’s app shows the button as loading. <code>answer('Saved')</code> shows a short notice, and <code>alert('…')</code> a dialog the user has to close.
+  +section("advanced")
+    p Callback data comes from the user’s app, so check it like any input. Then check who pressed: in a group, anyone can press any button. Once answered, edit the question so its buttons are gone and the chosen answer is visible.
+    +code("Check and close · PHP")
+      :esc
+        On::callbackQuery(When::startsWith('asst:'), function (Context $context): void {
+            $callback = $context->callback();
+            $parsed = Preg::isMatch('/^asst:(ok|more):([0-9a-f]{32})$/', $callback->data() ?? '', $matches)
+                ? ['action' => $matches[1], 'suggestionID' => $matches[2]]
+                : null;
+            $suggestion = $parsed !== null ? $this->suggestions->findByCompactUUID($parsed['suggestionID']) : null;
+
+            if ($suggestion === null) {
+                $callback->answer('This question is no longer relevant.');
+                return;
+            }
+            if ($suggestion['authorID'] !== $callback->query()->from->id) {
+                $callback->answer('This answer was prepared for the author of the question.');
+                return;
+            }
+
+            $callback->answer();
+            $this->closeQuestion($context->client, $callback->query(), self::BUTTON_LABELS[$parsed['action']]);
+            // … record the answer and send the next question
+        }),
+
+        /** Append the chosen answer and remove the buttons; with no choice, only remove them. */
+        protected function closeQuestion(ClientInterface $client, CallbackQuery $query, ?string $choice): void
+        {
+            if (!$query->message instanceof Message) {
+                return; // too old to edit
+            }
+            $chatID = $query->message->chat->id;
+            $messageID = $query->message->message_id;
+            try {
+                match ($choice) {
+                    null => $client->editMessageReplyMarkup(chat_id: $chatID, message_id: $messageID),
+                    default => $client->editMessageText(
+                        chat_id: $chatID,
+                        message_id: $messageID,
+                        text: sprintf("%s\n\n→ %s", $query->message->text ?? '', $choice),
+                    ),
+                };
+            } catch (Throwable) {
+                // Cosmetic only: e.g. "message is not modified" when it was already closed
+            }
+        }
+    ul
+      li <code>editMessageText()</code> without <code>reply_markup</code> removes the buttons along with changing the text. <code>editMessageReplyMarkup()</code> without one removes only the buttons.
+      li <code>$query->message</code> is an <code>InaccessibleMessage</code> when the message is too old for the bot to read. Check for <code>Message</code> before editing.
+      li For the simple case, <code>$callback->edit('…')</code> replaces the text of the question, and <code>$callback->delete()</code> removes it.
+  +section("sophisticated")
+    p A user can press a button twice before the first press is closed, or press an old question in the chat history. Store the answer only if the row is still in the state the question was asked in: <code>UPDATE … WHERE status = 'delivered' RETURNING *</code>. When no row comes back, the press is stale. Close it, and change nothing.
+    +code("Guarded transitions · PHP")
+      :esc
+        $handled = match ($parsed['action']) {
+            'ok' => $this->suggestions->transition(
+                    $suggestionUUID,
+                    from: [SuggestionStatus::Delivered],
+                    changes: ['status' => SuggestionStatus::Accepted->value, 'respondedTime' => new Fragment('CURRENT_TIMESTAMP')],
+                ) !== null
+                && $this->requests->transition($requestUUID, from: [RequestStatus::Delivered], changes: ['status' => RequestStatus::Accepted->value]) !== null,
+            'more' => $this->suggestions->transition(
+                    $suggestionUUID,
+                    from: [SuggestionStatus::Delivered],
+                    changes: ['status' => SuggestionStatus::Rejected->value, 'respondedTime' => new Fragment('CURRENT_TIMESTAMP')],
+                ) !== null
+                && $this->requests->transition($requestUUID, from: [RequestStatus::Delivered], changes: ['status' => RequestStatus::NeedsAlternative->value]) !== null,
+        };
+
+        if (!$handled) {
+            $callback->answer('This question is no longer relevant.');
+            $this->closeQuestion($context->client, $callback->query(), null);
+            return;
+        }
+
+        $callback->answer();
+        $this->closeQuestion($context->client, $callback->query(), self::BUTTON_LABELS[$parsed['action']]);
+        match ($parsed['action']) {
+            'ok' => $this->askIfHelpful($suggestion),
+            'more' => $context->client->sendMessage(
+                chat_id: $suggestion['authorID'],
+                text: 'All right, we’ll find another option and send it here.',
+            ),
+        };
+    ul
+      li Each <code>transition()</code> is one <code>UPDATE</code> with the expected states in its <code>WHERE</code>. Two presses at once can’t both succeed: the database lets one of them change the row.
+      li The state lives in the database, not in <code>$_SESSION</code>, because an admin panel changes it too.
+      li The next question, “Did it help?”, gets buttons of its own, with other actions and the same prefix. The same handler takes them.
+
+block references
+  li
+    a(href="https://core.telegram.org/bots/api#callbackquery") Telegram Bot API: CallbackQuery
+  li
+    a(href="https://core.telegram.org/bots/api#answercallbackquery") Telegram Bot API: answerCallbackQuery
+  li
+    a(href="https://core.telegram.org/bots/api#editmessagetext") Telegram Bot API: editMessageText

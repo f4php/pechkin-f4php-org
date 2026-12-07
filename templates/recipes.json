@@ -1,0 +1,65 @@
+[
+  {
+    "slug": "webhook-route",
+    "title": "Receive updates on a webhook route",
+    "topic": "Setup",
+    "description": "Mount a bot on an F4 route, check Telegram’s secret token, then run two bots side by side in one app.",
+    "keywords": "webhook route interceptWebhook before middleware module ModuleInterface Config MODULES secretToken X-Telegram-Bot-Api-Secret-Token 403 204 Uri path two bots session key resolveSessionKey subclass"
+  },
+  {
+    "slug": "manage-webhook",
+    "title": "Register, inspect and delete the webhook",
+    "topic": "Setup",
+    "description": "Tell Telegram where to send updates from a script, read back what it has, and build a console command for every environment.",
+    "keywords": "registerWebhook setWebhook getWebhookConfig getWebhookInfo deleteWebhook drop pending updates allowedUpdates certificate self-signed script console command Symfony Loader loadEnvironmentConfig"
+  },
+  {
+    "slug": "answer-mentions",
+    "title": "Answer when someone mentions the bot",
+    "topic": "Handlers",
+    "description": "Reply to an @mention in the thread, take the question from the message it replies to, then make a slow answer safe.",
+    "keywords": "On::mention mention When::equals When::equalsIgnoringCase case-insensitive username reply replyToMessage typing reply_to_message caption question slow timeout repeated delivery retry duplicate"
+  },
+  {
+    "slug": "group-and-private",
+    "title": "Tell group and private messages apart",
+    "topic": "Handlers",
+    "description": "Send every message through one handler by chat type, find the message a reply points to, then check for your mention yourself.",
+    "keywords": "On::message When::any chat type private group supergroup is_bot reply_to_message forum topic is_topic_message message_thread_id quote sender_chat via_bot is_automatic_forward entities UTF-16 offset privacy mode toArray compact"
+  },
+  {
+    "slug": "deep-links",
+    "title": "Move a conversation to a private chat",
+    "topic": "Conversations",
+    "description": "Offer a deep-link button in the group, read its /start payload in the private chat, then decide who may continue.",
+    "keywords": "deep link t.me start payload /start InlineKeyboardButton url InlineKeyboardMarkup ReplyParameters message_thread_id private chat author group offer UUID"
+  },
+  {
+    "slug": "inline-buttons",
+    "title": "Ask with inline buttons and handle the press",
+    "topic": "Conversations",
+    "description": "Attach callback buttons to a question, answer the press, close the question so it can’t be answered twice, and ignore stale presses.",
+    "keywords": "On::callbackQuery When::startsWith callback_data InlineKeyboardButton InlineKeyboardMarkup answerCallbackQuery editMessageText editMessageReplyMarkup remove buttons stale idempotent CallbackContext prefix"
+  },
+  {
+    "slug": "sessions",
+    "title": "Keep a conversation in a session",
+    "topic": "Conversations",
+    "description": "Run a dialog in the bot’s own session, give each group member a session of their own, then store sessions in PostgreSQL with locks.",
+    "keywords": "session $_SESSION Flow setState whenInState resetState getSessionHandler setSessionHandler BotSessionHandler sessionHandler SessionHandlerInterface resolveSessionKey sessionKeyResolver group member key gc_maxlifetime lifetime SESSION_ENABLED PostgreSQL f4php/db DB advisory lock pg_advisory_lock create_sid validateId updateTimestamp concurrent updates"
+  },
+  {
+    "slug": "send-from-anywhere",
+    "title": "Send messages outside a webhook",
+    "topic": "Client",
+    "description": "Message a user from an admin panel, share one service between the panel and the bot, then report failures to the team.",
+    "keywords": "Client sendMessage chat_id ClientInterface admin panel service dependency injection context client ClientException error_code 403 blocked retry_after ApiClient throttleMs maxRetries"
+  },
+  {
+    "slug": "handle-errors",
+    "title": "Handle errors at the right level",
+    "topic": "Handlers",
+    "description": "Log what a bot can’t handle, know which level catches which error, then tell the user something went wrong.",
+    "keywords": "onException exception handler Throwable error_log handler flow bot level route on 403 204 swallowed redelivery ClientException message is not modified try catch"
+  }
+]

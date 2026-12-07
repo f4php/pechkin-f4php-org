@@ -1,0 +1,114 @@
+extends /templates/layouts/recipe.pug
+
+block vars
+  -
+    var sections = [
+      {"id": "basic", "level": "Basic", "title": "Reply to a mention in the thread"},
+      {"id": "advanced", "level": "Advanced", "title": "Take the question from the replied-to message"},
+      {"id": "sophisticated", "level": "Sophisticated", "title": "Make a slow answer safe"},
+    ]
+
+block prerequisites
+  | Use PHP 8.5 and <code>composer require f4php/pechkin</code> in an F4 app, with the bot mounted on a route as in <a href="../webhook-route/">Receive updates on a webhook route</a>. <code>Config::BOT_NAME</code> is the bot’s username, without “@”.
+
+block content
+  +section("basic")
+    p In a group, people call a bot by its username. <code>On::mention()</code> matches a message that contains a mention, and <code>When</code> decides which mentions count. Compare with the bot’s own name, or the bot answers every <code>@someone</code>.
+    +code("Mention · PHP")
+      :esc
+        use F4\Pechkin\{
+            Bot,
+            Context,
+            On,
+            When,
+        };
+
+        $bot->register(
+            On::mention(When::equals('@' . Config::BOT_NAME), function (Context $context): void {
+                $message = $context->message();
+                $message->typing();
+                $message->replyToMessage('You called?');
+            }),
+        );
+    ul
+      li <code>$context->message()</code> wraps the update’s message with shortcuts that already know its chat. It returns <code>null</code> for updates without a message, such as a button press.
+      li <code>replyToMessage()</code> quotes the mention, so the answer stays attached to the question in a busy chat. <code>reply()</code> sends a plain message to the same chat.
+      li <code>typing()</code> shows “typing…” for about five seconds, or until the bot’s next message arrives.
+  +section("advanced")
+    p A mention often points at someone else’s question: a member replies to it with just “@my_helper_bot”. Use the replied-to message when there is one, and the mention’s own text otherwise. Usernames are case-insensitive, but <code>When::equals()</code> isn’t, so compare with <code>When::equalsIgnoringCase()</code>.
+    +code("src/App/HelperBotModule.php · excerpt")
+      :esc
+        $bot->register(
+            On::mention(When::equalsIgnoringCase('@' . Config::BOT_NAME), $this->handleMention(...)),
+        );
+
+        protected function handleMention(Context $context): void
+        {
+            $message = $context->message();
+            $question = $this->questionOf($message->message());
+            if ($question === '') {
+                $message->replyToMessage('Mention me in a reply to a message, or add your question.');
+                return;
+            }
+            $message->typing();
+            $message->replyToMessage($this->answers->find($question) ?? 'Nothing similar found.');
+        }
+
+        protected function questionOf(Message $message): string
+        {
+            // A reply: the question is the message it replies to
+            $replied = mb_trim($message->reply_to_message?->text ?? $message->reply_to_message?->caption ?? '');
+            if ($replied !== '') {
+                return $replied;
+            }
+            // Otherwise the mention's own text, without the mention
+            return mb_trim(str_ireplace('@' . Config::BOT_NAME, '', $message->text ?? $message->caption ?? ''));
+        }
+    ul
+      li <code>On::mention()</code> passes the mention as written, with its “@”. <code>When::equalsIgnoringCase()</code> matches <code>@My_Helper_Bot</code> as well as <code>@my_helper_bot</code>.
+      li <code>$message->message()</code> is the <code>Message</code> itself, a readonly object with the fields of the Bot API: <code>reply_to_message</code>, <code>text</code>, <code>caption</code>, <code>entities</code>.
+      li A photo or a document carries its text in <code>caption</code>. <code>On::mention()</code> reads both.
+      li Only this bot’s mention is removed. Other <code>@names</code> in the question can be contacts the answer needs.
+  +section("sophisticated")
+    p Finding an answer can take a while, for example when a language model writes it. When the webhook takes too long to answer, Telegram delivers the same update again, and the second delivery would answer a second time. Store the request first, keyed by chat and message, and let a repeated delivery stop there.
+    +code("Once per message · PHP")
+      :esc
+        protected function handleMention(Context $context): void
+        {
+            $message = $context->message();
+            $question = $this->questionOf($message->message());
+            if ($question === '') {
+                $message->replyToMessage(self::TEXT_NO_QUESTION);
+                return;
+            }
+
+            // INSERT … ON CONFLICT ("chatID", "messageID") DO NOTHING RETURNING *
+            $request = $this->requests->createOnce([
+                'chatID' => $message->chatId(),
+                'messageID' => $message->message()->message_id,
+                'text' => $question,
+            ]);
+            if ($request === null) {
+                return; // a repeated delivery of a message that is already being answered
+            }
+
+            try {
+                $message->typing();
+                $message->replyToMessage($this->answers->find($question) ?? self::TEXT_NOT_FOUND);
+            } catch (Throwable) {
+                $message->replyToMessage(self::TEXT_ERROR);
+            }
+        }
+    ul
+      li <code>chatId()</code> returns a string: Pechkin keeps chat and user IDs as strings, because they may not fit in 32 bits. Message IDs are integers.
+      li <code>$context->update->update_id</code> identifies a delivery too, and works for updates without a message.
+      li The <code>try</code> block tells the user something went wrong, instead of leaving the question without an answer. <a href="../handle-errors/">Handle errors at the right level</a> covers what happens to errors you don’t catch.
+      li With PHP’s default file sessions, updates for the same chat wait for each other: the session stays locked while a handler runs.
+
+block references
+  li
+    a(href="https://core.telegram.org/bots/api#messageentity") Telegram Bot API: MessageEntity
+  li
+    a(href="https://core.telegram.org/bots/api#sendchataction") Telegram Bot API: sendChatAction
+  li
+    a(href="../group-and-private/") Tell group and private messages apart

@@ -1,0 +1,248 @@
+extends /templates/layouts/base.pug
+
+block vars
+  - var title = "Pechkin | Telegram bots for PHP and F4"
+  - var description = "Pechkin turns the Telegram Bot API into plain PHP. A bot is a list of handlers, its webhook is an F4 route, and every API method and type is typed, under its own name."
+  - var current = 'overview'
+  -
+    var c = s => `<code>${s}</code>`
+    var columns = ['Method', 'Description']
+    var api = [
+      {"id": "bot", "title": "Build and mount a bot",
+       "note": `Methods of ${c('F4\\Pechkin\\Bot')}. Only the token is required.`,
+       "rows": [
+        ["new Bot($token, $secretToken, $sessionKeyResolver, $sessionHandler)", `creates a bot with a ${c('Client')} and a session handler of its own; ${c('$sessionHandler')} is where its sessions are stored`],
+        ["getSessionHandler()", `the bot’s session handler, to mount on the webhook route with ${c('setSessionHandler()')}`],
+        ["register(...$routables)", "adds handlers and flows"],
+        ["onException($class, $handler)", "handles what no handler or flow handled; anything else is dropped"],
+        ["interceptWebhook($request)", `route middleware: checks the secret, dispatches the update in the bot’s session, returns ${c('204')}`],
+        ["dispatch($context)", `runs the first matching handler for a ${c('Context')}, with no request or session`],
+        ["registerWebhook($url, $certificatePath, $address, $maxConnections, $allowedUpdates, $dropPendingUpdates)", `calls ${c('setWebhook')} with the bot’s secret`],
+        ["getWebhookConfig()", `returns ${c('getWebhookInfo')} as an array`],
+        ["deleteWebhook()", "stops deliveries to the webhook"],
+      ]},
+      {"id": "when", "title": "Test a string",
+       "note": `Static methods of ${c('When')}. A handler passes it the text it matches on.`,
+       "rows": [
+        ["When::any()", "matches anything, the empty string included"],
+        ["When::equals($value)", "matches the exact string; case-sensitive"],
+        ["When::equalsIgnoringCase($value)", `matches the string in any letter case, such as ${c('@My_Bot')} for ${c("'@my_bot'")}`],
+        ["When::oneOf($values)", "matches any of the strings"],
+        ["When::startsWith($prefix)", `matches a prefix, such as ${c("'vote:'")} of callback data`],
+        ["When::matches($pattern)", "matches a PCRE pattern"],
+        ["When::callback($closure)", `asks a closure, which must return a ${c('bool')}`],
+        ["When::inState($state)", "matches while the flow state is set, whatever the string"],
+      ]},
+      {"id": "on", "title": "Match an update",
+       "note": `Static methods of ${c('On')}. Each takes a closure that receives a ${c('Context')}; a ${c('$when')} tests the text named here.`,
+       "rows": [
+        ["On::command($when, $handler)", `a ${c('bot_command')} entity, such as ${c('/start')}; a string means ${c('When::equals()')}`],
+        ["On::mention($when, $handler)", `a ${c('@username')} entity; ${c('hashtag()')}, ${c('cashtag()')}, ${c('url()')}, ${c('email()')} and ${c('phoneNumber()')} match theirs`],
+        ["On::message($when, $handler)", `a new message, by its text or caption; ${c('editedMessage()')}, ${c('channelPost()')}, ${c('editedChannelPost()')} and ${c('businessMessage()')} likewise`],
+        ["On::callbackQuery($when, $handler)", `a button press, by its ${c('callback_data')}`],
+        ["On::inlineQuery($when, $handler)", `an inline query, by its text; ${c('chosenInlineResult()')} by ${c('result_id')}`],
+        ["On::photo($handler)", `a new message with a photo; also ${c('video()')}, ${c('voice()')}, ${c('document()')}, ${c('audio()')}, ${c('animation()')}, ${c('sticker()')}, ${c('location()')}, ${c('contact()')}, ${c('venue()')}, ${c('dice()')}, ${c('pollMessage()')}, ${c('invoice()')}, ${c('usersShared()')}`],
+        ["On::newChatMembers($handler)", `a service message; also ${c('leftChatMember()')}, ${c('pinnedMessage()')}, and ${c('newChatTitle($when, …)')}`],
+        ["On::myChatMember($when, $handler)", `a membership change, by the new status; ${c('chatMember()')} likewise, ${c('chatJoinRequest()')} without ${c('$when')}`],
+        ["On::preCheckoutQuery($when, $handler)", `a payment step, by ${c('invoice_payload')}; ${c('shippingQuery()')} and ${c('successfulPayment()')} likewise`],
+        ["On::messageReaction($when, $handler)", "a reaction, by each newly added emoji"],
+        ["On::pollAnswer($when, $handler)", `a vote, by ${c('poll_id')}`],
+        ["On::chatBoost($handler)", `a boost; also ${c('removedChatBoost()')} and ${c('businessConnection()')}`],
+        ["On::update($type, $handler)", `any update with that field, such as ${c("'poll'")}, at low priority`],
+        ["On::default($handler)", `any update, at the lowest priority; the same as ${c('rawUpdate()')}`],
+      ]},
+      {"id": "shape", "title": "Shape a handler or a flow",
+       "note": "Each one changes the handler and returns it.",
+       "rows": [
+        ["before($middleware, $replace = false)", `runs first; a ${c('Context')} it returns replaces the handler’s. One per handler, unless ${c('$replace')}`],
+        ["then($callback)", `runs after, with the context and the result; what it returns is the new result`],
+        ["onException($class, $handler)", "handles exceptions of the handler, with the exception and the context; one handler per class"],
+      ]},
+      {"id": "flow", "title": "Group handlers in a flow",
+       "note": `A flow is tried before handlers outside it. Once it matches, the update stays in it: end it with ${c('On::default()')}.`,
+       "rows": [
+        ["Flow::when($matcher)", `a flow for updates the closure accepts; it receives the ${c('Context')}`],
+        ["Flow::whenInState($state)", "a flow for a conversation state"],
+        ["register(...$routables)", "adds handlers, and flows within the flow"],
+        ["Flow::setState($state)", `sets the state, in ${c("$_SESSION['flow_state']")}`],
+        ["Flow::getState()", `returns the state, or ${c('null')}`],
+        ["Flow::resetState()", "clears the state"],
+      ]},
+      {"id": "context", "title": "Read an update",
+       "note": `Properties and methods of the ${c('Context')} a handler receives. Each method returns ${c('null')} when the update has nothing of its kind.`,
+       "rows": [
+        ["$context->update", `the ${c('Update')}, with every field of the Bot API`],
+        ["$context->client", `the bot’s ${c('ClientInterface')}`],
+        ["message()", "the message of any kind: new, edited, channel post or business"],
+        ["user()", "the user behind any update"],
+        ["callback()", "the button press"],
+        ["inline()", "the inline query"],
+        ["payment()", "the shipping or pre-checkout query"],
+        ["membership()", "the membership change or join request"],
+        ["reaction()", "the reaction change"],
+        ["withClient($client)", `a copy with another client, for ${c('before()')}; also ${c('withUpdate($update)')}`],
+      ]},
+      {"id": "shortcuts", "title": "Act on an update",
+       "note": "Methods of what the context returns. They call the client with the chat and message filled in.",
+       "rows": [
+        ["message()->reply($text)", `sends to the same chat; ${c('replyToMessage($text)')} quotes the message`],
+        ["message()->typing()", `shows “typing…”; ${c('action($action)')} shows another status`],
+        ["message()->delete()", `also ${c('forward($toChatId)')} and ${c('pin()')}`],
+        ["message()->text()", `the text or caption; also ${c('chatId()')}, ${c('threadId()')} and ${c('message()')}`],
+        ["callback()->answer($text = null)", `ends the button’s loading state, with a notice; ${c('alert($text)')} shows a dialog, ${c('answerUrl($url)')} opens a URL`],
+        ["callback()->edit($text)", `replaces the text of the message with the button; ${c('delete()')} removes it`],
+        ["callback()->data()", `the ${c('callback_data')}; also ${c('chatId()')} and ${c('query()')}`],
+        ["user()->name()", `the first and last name; also ${c('id()')}, ${c('username()')}, ${c('mention()')}, ${c('profilePhotos()')}`],
+        ["inline()->answer($results)", `answers with ${c('InlineQueryResult')} objects; ${c('query()')} is the text`],
+        ["payment()->acceptCheckout()", `also ${c('declineCheckout($reason)')}, ${c('acceptShipping($options)')}, ${c('declineShipping($reason)')}`],
+        ["membership()->approve()", `approves a join request; also ${c('decline()')}, ${c('oldStatus()')}, ${c('newStatus()')}`],
+        ["reaction()->added()", `the reactions added; ${c('removed()')} the ones taken back`],
+      ]},
+      {"id": "client", "title": "Call the Bot API",
+       "note": `${c('F4\\Pechkin\\Client')} works anywhere, with or without a bot.`,
+       "rows": [
+        ["new Client($token, $apiClient = null)", "a client for one bot"],
+        ["$client->sendMessage(…)", `every Bot API method, under its own name, with its parameters as named arguments in ${c('snake_case')}`],
+        ["new ApiClient($token, $throttleMs = 0, $maxRetries = 0, $maxRetryAfter = 60)", `the transport: spacing between requests, and retries on ${c('429')}, both off by default`],
+        ["ClientException", `what a failed call throws: Telegram’s error code and description, and ${c('parameters')} with ${c('retry_after')}`],
+      ]},
+      {"id": "types", "title": "Data types",
+       "note": `Readonly classes in ${c('F4\\Pechkin\\DataType')}, one per Bot API type, with its fields as public properties.`,
+       "rows": [
+        ["Type::fromArray($data)", `builds one from the Bot API’s array; unknown fields are dropped with a warning`],
+        ["toArray($compact = false)", `turns it back into an array; ${c('$compact')} leaves out ${c('null')} fields`],
+        ["new InputFile($filename, $content)", "a file to upload; methods that accept one send a multipart request"],
+        ["AbstractDataType::setWarningHandler($handler)", `receives the warnings instead of ${c('E_USER_WARNING')}`],
+      ]},
+    ].map(g => ({...g, columns}))
+
+block main
+  main#main
+    section.wrap.hero.hero-statement(aria-labelledby="homepage-title")
+      div
+        span.eyebrow Telegram bots for PHP and F4
+        h1#homepage-title <span class="h1-small">Telegram bots evolve,</span> <span class="h1-big"><em>Pechkin</em> delivers.</span>
+        .hero-description
+          p Pechkin turns the Telegram Bot API into plain PHP. Handlers are closures, the webhook is an F4 route, and every API method and type is typed, under its own name.
+        .actions
+          a.button.button-primary(href="#recipes") Browse recipes
+          a.button(href="#api") API reference
+      .editor.editor-stack
+        .editor-part
+          .code-bar
+            span <b>1</b> · Declare what the bot answers
+          pre(tabindex="0")
+            code
+              :esc
+                $bot = new Bot(token: Config::BOT_TOKEN)
+                    ->register(
+                        On::command('/start', function (Context $context): void {
+                            $context->message()->reply('Hello!');
+                        }),
+                        On::callbackQuery(When::startsWith('vote:'), function (Context $context): void {
+                            $context->callback()->answer('Thanks for voting!');
+                        }),
+                    );
+        .editor-part
+          .code-bar
+            span <b>2</b> · Mount it on a route of your app
+          pre(tabindex="0")
+            code
+              :esc
+                $f4->addRoute(
+                    Route::post('/bot.json', static fn () => true)
+                        ->setSessionHandler($bot->getSessionHandler())
+                        ->before($bot->interceptWebhook(...)),
+                );
+        .editor-part
+          .code-bar
+            span <b>3</b> · Call any Bot API method, from anywhere
+          pre(tabindex="0")
+            code
+              :esc
+                new Client(Config::BOT_TOKEN)->sendMessage(
+                    chat_id: $userID,
+                    text: 'Your order has shipped.',
+                    reply_markup: new InlineKeyboardMarkup([[
+                        new InlineKeyboardButton(text: 'Track it', url: $trackingURL),
+                    ]]),
+                );
+        .editor-caption
+          a(href="https://github.com/f4php/pechkin") Read the source
+          span Bot API 10.5 · typed · webhooks
+    section.recipe-band#recipes(aria-labelledby="recipes-title")
+      .wrap.catalog
+        nav.contents(aria-label="Recipe index")
+          p.contents-title Recipe index
+          +recipeIndex('recipes/')
+        div
+          .section-head
+            div
+              h2#recipes-title Recipes
+              p Each recipe grows from a Basic example to a Sophisticated one. They are adapted from a bot in production that answers questions in community groups.
+            .recipe-filter(hidden)
+              label.visually-hidden(for="recipe-search") Filter recipes
+              input#recipe-search(type="search" placeholder="Filter recipes" data-recipe-filter)
+          .recipe-grid#recipe-list
+            each r in recipes
+              article.recipe-card(data-recipe=r.keywords)
+                a(href=`recipes/${r.slug}/`)
+                  span.package-label= r.topic
+                  h3= r.title
+                  p!= r.description
+          p.visually-hidden(role="status" data-filter-status)
+          p.filter-status(data-filter-empty hidden) No matching recipes. Try a technique, such as button or webhook.
+    section.wrap.lower-section#faq(aria-labelledby="faq-title")
+      div
+        span.eyebrow FAQ
+        h2#faq-title Questions engineers ask
+        p Short, honest answers to the questions Pechkin hears most.
+      .faq-list
+        article
+          h3 Why webhooks only?
+          p A webhook update is an HTTP request, so it goes through the same routing, configuration, logging and deployment as the rest of the app. There is no daemon to supervise and restart. To develop locally without a public URL, point the webhook at a tunnel to your development server.
+        article
+          h3 Do I have to adopt the F4 framework?
+          p For <code>Bot</code>, yes: it plugs into an F4 route as middleware, reads an F4 request, and the package requires <code>f4php/framework</code>. <code>Client</code> and the data types don’t depend on F4: once installed, they work in any PHP code, such as a script that sends notifications.
+        article
+          h3 How does Pechkin pick a handler?
+          p Each handler has a priority. Flows come first, then most <code>On</code> methods, then <code>On::update()</code>, and <code>On::default()</code> last. Within a priority, handlers are tried in the order you registered them. The first one that matches runs, and no other does. Inside a flow, its own handlers follow the same rules.
+        article
+          h3 What are flows and sessions for?
+          p A flow groups handlers under one condition, usually a step of a conversation: <code>Flow::whenInState('survey')</code> matches while <code>Flow::setState('survey')</code> is stored in the session. That suits a dialog with one user. When the state also changes outside the chat, for example in an admin panel, keep it in your database, as the <a href="recipes/inline-buttons/">inline buttons</a> recipe does. <a href="recipes/sessions/">Keep a conversation in a session</a> shows a dialog, and how to store sessions in your own database.
+        article
+          h3 How complete is the API coverage?
+          p Pechkin follows Bot API 10.5. Every method is a <code>Client</code> method, and every type a readonly class in <code>F4\Pechkin\DataType</code>. Both are checked against Telegram’s documentation, with unit tests and fixtures. Results come back as those classes, or lists of them.
+        article
+          h3 What happens when Telegram changes the API?
+          p New fields in updates don’t break a bot. Pechkin drops a field it doesn’t know with an <code>E_USER_WARNING</code>, and leaves a field <code>null</code> when its subtype is unknown. Route the warnings to your logger with <code>AbstractDataType::setWarningHandler()</code>. Using a new method or parameter still takes a Pechkin update.
+        article
+          h3 Can someone send my bot fake updates?
+          p Anyone who knows the webhook URL can post to it. Give the bot a <code>secretToken</code>: <code>registerWebhook()</code> passes it to Telegram, Telegram sends it back with every update, and <code>interceptWebhook()</code> rejects requests without it with a <code>403</code>, before any handler runs.
+        article
+          h3 How do I test handlers?
+          p Build a <code>Context</code> from a recorded update with <code>Update::fromArray()</code>, and run it through <code>$bot->dispatch()</code>, with no request or session. To check what the bot sends without calling Telegram, give <code>Client</code> an <code>ApiClient</code> subclass that records requests and returns prepared results.
+    section.wrap.api#api(aria-labelledby="api-title")
+      header.api-head
+        span.eyebrow API reference
+        h2#api-title Pechkin’s dictionary
+        p Every class and method you use to build a bot, with what it does. The methods of <code>Client</code> and the fields of the data types are those of the <a href="https://core.telegram.org/bots/api">Telegram Bot API</a>, and are documented there.
+      .api-groups
+        each g in api
+          +apiGroup(g)
+      p.api-footnote <code>getExceptionHandlers()</code> lists the exception handlers of a bot, flow or handler by class, <code>getExceptionHandler($class)</code> returns the one registered for exactly that class, or <code>null</code>, and <code>addExceptionHandler()</code> is another name for <code>onException()</code>. <code>Bot::getUpdates()</code> is reserved for polling, and throws until it is implemented.
+    section.wrap.lower-section#get-started(aria-labelledby="start-title")
+      div
+        h2#start-title Get started
+        p Pechkin requires PHP 8.5.13 or later and an <a href="https://f4php.org/">F4</a> 0.3.2 app. Create a bot with @BotFather to get its token, and keep it in the constants of your environment’s <code>F4\Config</code>.
+        p Then mount the bot on a route, as in <a href="recipes/webhook-route/">Receive updates on a webhook route</a>, and register its webhook once per environment, as in <a href="recipes/manage-webhook/">Register, inspect and delete the webhook</a>.
+      +code("Terminal")
+        :esc
+          composer require f4php/pechkin
+          php scripts/set-webhook.php production
+    section.wrap.lower-section#about(aria-labelledby="about-title")
+      h2#about-title About
+      div
+        p Pechkin is part of <a href="https://f4php.org/">f4php</a>, a one-man project. If it’s made your work easier, starring the repository is a simple way to show your appreciation.
+        p
+          a(href="https://github.com/f4php/pechkin") Star Pechkin on GitHub

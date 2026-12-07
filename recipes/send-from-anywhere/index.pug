@@ -1,0 +1,117 @@
+extends /templates/layouts/recipe.pug
+
+block vars
+  -
+    var sections = [
+      {"id": "basic", "level": "Basic", "title": "Message a user from an admin panel"},
+      {"id": "advanced", "level": "Advanced", "title": "Share one service between panel and bot"},
+      {"id": "sophisticated", "level": "Sophisticated", "title": "Report failures to the team"},
+    ]
+
+block prerequisites
+  | Use PHP 8.5 and <code>composer require f4php/pechkin</code> in an F4 app. The user must have started a private chat with the bot, as in <a href="../deep-links/">Move a conversation to a private chat</a>: a bot can’t write to someone first.
+
+block content
+  +section("basic")
+    p A bot doesn’t only answer updates. A team member clicks a button in an admin panel, and the bot writes to a user. <code>Client</code> needs nothing but the token: no webhook, no route, no update.
+    +code("Admin panel route · PHP")
+      :esc
+        use F4\Pechkin\Client;
+
+        Route::post('/requests/{requestUUID:uuid}/notify', function (string $requestUUID): void {
+            $request = $this->requests->findByUUID($requestUUID)
+                ?? throw new NotFoundException('Request not found');
+
+            new Client(Config::BOT_TOKEN)->sendMessage(
+                chat_id: $request['authorID'],
+                text: 'We found an answer to your question. Press /start to see it.',
+            );
+        }),
+    ul
+      li Every Bot API method is a <code>Client</code> method of the same name. Its parameters are named arguments, in the API’s own <code>snake_case</code>, and the optional ones default to <code>null</code> and aren’t sent.
+      li The result is a Pechkin data type: <code>sendMessage()</code> returns the sent <code>Message</code>, <code>getChat()</code> a <code>ChatFullInfo</code>, and simple calls a <code>bool</code>.
+      li The same works in a console script or a cron job.
+  +section("advanced")
+    p The panel and the bot often drive the same process: the panel picks an answer, the bot delivers it, and the user’s buttons move it on. Keep every message the user sees in one service, and give it a <code>ClientInterface</code>. The webhook passes the client of its context, and the panel creates one.
+    +code("Workflow · PHP")
+      :esc
+        use F4\Pechkin\ClientInterface;
+
+        class Workflow
+        {
+            public function __construct(
+                private readonly ClientInterface $client,
+                private readonly string $botName,
+            ) {}
+
+            /** Panel side: a team member picked an answer */
+            public function suggest(string $requestUUID, string $candidateUUID): string { /* … */ }
+
+            /** Bot side: the user opened the private chat, or pressed a button */
+            public function start(string $userID, ?string $payload): void { /* … */ }
+            public function handleCallback(CallbackQuery $query): void { /* … */ }
+        }
+
+        // In the bot module
+        On::callbackQuery(When::startsWith('asst:'), fn (Context $context) =>
+            new Workflow(client: $context->client, botName: Config::BOT_NAME)
+                ->handleCallback($context->update->callback_query)
+        ),
+
+        // In the admin panel module
+        new Workflow(client: new Client(Config::BOT_TOKEN), botName: Config::BOT_NAME)
+            ->suggest($requestUUID, $candidateUUID);
+    ul
+      li <code>$context->client</code> is the bot’s own <code>Client</code>. Middleware can swap it with <code>$context->withClient()</code>, for example for a fake in tests, and the service follows.
+      li The service decides the order of things. If the user hasn’t opened the private chat yet, <code>suggest()</code> posts the deep-link offer in the group; otherwise it delivers the answer at once.
+  +section("sophisticated")
+    p A send can fail: the user blocked the bot, the chat was deleted, or Telegram asks you to slow down. A failure is a <code>ClientException</code>, with Telegram’s error code as its code and Telegram’s description as its message. Keep it on the row, and show it to the team member instead of an error page.
+    +code("Failures · PHP")
+      :esc
+        // In the workflow: mark the suggestion failed, then let the caller know
+        try {
+            $this->sendSuggestion($request, $suggestion);
+        } catch (Throwable $e) {
+            $this->suggestions->update($suggestion['suggestionUUID'], [
+                'status' => SuggestionStatus::Failed->value,
+                'lastError' => mb_substr($e->getMessage(), 0, 1000),
+            ]);
+            throw new WorkflowException(sprintf('Could not message the author: %s', $e->getMessage()), previous: $e);
+        }
+
+        // In the panel: run the action, and come back to the page with its outcome
+        protected function act(string $requestUUID, Closure $action): array
+        {
+            try {
+                $query = ['notice' => $action()];
+            } catch (HttpException $e) {
+                throw $e; // not found, forbidden: F4's error pages
+            } catch (Throwable $e) {
+                // Workflow refusals and Telegram errors: show them, don't crash
+                $query = ['error' => $e->getMessage()];
+            }
+            return ['location' => sprintf('/assistant/requests/%s?%s', $requestUUID, http_build_query($query))];
+        }
+    p The team member then reads, for example, “Could not message the author: Forbidden: bot was blocked by the user”. To send many messages in a row, let the client pace itself:
+    +code("Pacing · PHP")
+      :esc
+        use F4\Pechkin\Client;
+        use F4\Pechkin\Client\ApiClient;
+
+        $client = new Client(Config::BOT_TOKEN, new ApiClient(
+            token: Config::BOT_TOKEN,
+            throttleMs: 50,     // at least 50 ms between requests
+            maxRetries: 2,      // on 429, wait as Telegram says, then retry
+            maxRetryAfter: 30,  // but never wait longer than 30 seconds
+        ));
+    ul
+      li Telegram allows a bot about 30 messages per second overall, and fewer per chat. A <code>429</code> error carries the wait in <code>$e->parameters->retry_after</code>.
+      li Pacing and retries are off by default: a webhook handler shouldn’t sleep. Turn them on in scripts and background jobs.
+
+block references
+  li
+    a(href="https://core.telegram.org/bots/api#making-requests") Telegram Bot API: making requests
+  li
+    a(href="https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this") Telegram Bots FAQ: hitting limits
+  li
+    a(href="../inline-buttons/") Ask with inline buttons and handle the press

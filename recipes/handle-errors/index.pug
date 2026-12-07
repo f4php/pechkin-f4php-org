@@ -1,0 +1,113 @@
+extends /templates/layouts/recipe.pug
+
+block vars
+  -
+    var sections = [
+      {"id": "basic", "level": "Basic", "title": "Log what the bot can’t handle"},
+      {"id": "advanced", "level": "Advanced", "title": "Know which level catches what"},
+      {"id": "sophisticated", "level": "Sophisticated", "title": "Tell the user something went wrong"},
+    ]
+
+block prerequisites
+  | Use PHP 8.5 and <code>composer require f4php/pechkin</code> in an F4 app, with the bot mounted on a route as in <a href="../webhook-route/">Receive updates on a webhook route</a>.
+
+block content
+  +section("basic")
+    p Telegram gets <code>204</code> for every update, whatever happens inside the bot, so it never sends a failed update again. An exception that nothing handles is dropped without a trace. Give the bot a handler of last resort that logs it.
+    +code("Bot level · PHP")
+      :esc
+        $bot = new Bot(
+            token: Config::BOT_TOKEN,
+            secretToken: Config::BOT_WEBHOOK_SECRET,
+        )
+            ->register(
+                // … handlers
+            )
+            ->onException(Throwable::class, static function (Throwable $e): void {
+                error_log(sprintf('Bot error (%s:%d): %s', $e->getFile(), $e->getLine(), $e->getMessage()));
+            });
+    ul
+      li An exception handler receives the exception and the <code>Context</code> of the update.
+      li Answering <code>204</code> even on errors is deliberate: an update that fails once would most likely fail again, and Telegram would keep retrying it.
+  +section("advanced")
+    p A handler, a flow and the bot each take <code>onException()</code>. An exception goes to the nearest level first, and moves up only when no handler there matches its class.
+    +code("Levels · PHP")
+      :esc
+        use F4\Pechkin\Client\ClientException;
+
+        $bot = new Bot(token: Config::BOT_TOKEN, secretToken: Config::BOT_WEBHOOK_SECRET)
+            ->register(
+                On::command('/report', $this->report(...))
+                    // 1. the handler's own: only exceptions thrown by report()
+                    ->onException(ClientException::class, function (ClientException $e, Context $context): void {
+                        error_log(sprintf('/report: Telegram said "%s"', $e->getMessage()));
+                    }),
+                Flow::whenInState('survey')
+                    ->register(
+                        On::message(When::any(), $this->answerSurvey(...)),
+                    )
+                    // 2. the flow's: anything its handlers don't handle themselves
+                    ->onException(DomainException::class, function (DomainException $e, Context $context): void {
+                        $context->message()?->reply($e->getMessage());
+                    }),
+            )
+            // 3. the bot's: everything else
+            ->onException(Throwable::class, static function (Throwable $e): void {
+                error_log($e->getMessage());
+            });
+
+        $f4->addRoute(
+            Route::post('/bot.json', static fn () => true)
+                ->setSessionHandler($bot->getSessionHandler())
+                ->before($bot->interceptWebhook(...))
+                // 4. the route's: only what fails before any handler runs
+                ->on(Throwable::class, static function (Throwable $e): void {
+                    error_log($e->getMessage());
+                }),
+        );
+    ul
+      li At each level, the first handler registered for a matching class wins, so register specific classes before <code>Throwable</code>. A class can have one handler per level; a second one throws.
+      li What the exception handler returns becomes the handler’s result. The handler’s <code>then()</code> callbacks don’t run after an exception.
+      li Exceptions in a handler’s <code>before()</code> middleware and <code>then()</code> callbacks go to the same level as the handler’s own.
+      li The route sees a wrong secret token (<code>403</code>), an update without a chat or user to key a session on (<code>500</code>), or a route without the bot’s session handler (<code>LogicException</code>). Nothing that a handler throws gets there.
+  +section("sophisticated")
+    p A log helps you, not the user, who is left waiting for an answer that never comes. Where an error can reach the user, say so, and keep the logging. Reporting itself can fail, when Telegram is what broke, and some errors aren’t worth reporting at all.
+    +code("User-facing errors · PHP")
+      :esc
+        On::mention(When::equals('@' . Config::BOT_NAME), $this->handleMention(...))
+            ->onException(Throwable::class, function (Throwable $e, Context $context): void {
+                error_log(sprintf('Mention failed: %s', $e->getMessage()));
+                try {
+                    $context->message()?->replyToMessage('Something went wrong, please try again later.');
+                } catch (Throwable) {
+                    // Telegram itself may be what failed: the log above is all we can do
+                }
+            }),
+
+        // In a service: a failed edit only spoils the looks, so it is not an error
+        try {
+            $client->editMessageReplyMarkup(chat_id: $chatID, message_id: $messageID);
+        } catch (ClientException) {
+            // e.g. "Bad Request: message is not modified" when the buttons are gone already
+        }
+
+        // Telegram's error code tells failures apart
+        try {
+            $client->sendMessage(chat_id: $userID, text: $text);
+        } catch (ClientException $e) {
+            match ($e->getCode()) {
+                403 => $this->users->markUnreachable($userID), // blocked the bot, or deactivated
+                429 => $this->queue->retryLater($userID, $text, $e->parameters?->retry_after),
+                default => throw $e,
+            };
+        }
+    ul
+      li A handler-level <code>onException()</code> keeps the happy path of the handler free of <code>try</code> blocks. A <code>try</code> inside the handler suits errors you expect at one specific call.
+      li <code>ClientException</code> also covers network failures, with the HTTP client’s message. Their code isn’t a Telegram error code.
+      li The <code>match</code> rethrows what it doesn’t know, so the handler’s levels above still see it.
+
+block references
+  li
+    a(href="https://core.telegram.org/bots/api#making-requests") Telegram Bot API: making requests
+  li
+    a(href="../send-from-anywhere/") Send messages outside a webhook
